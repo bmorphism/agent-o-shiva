@@ -648,20 +648,23 @@
                    (termval example-id)]
                   local-ds
                   dataset-id))
-               (dotimes [i num-targets]
-                 (hook:initiate-target i)
-                 (if-let [info (get agent-initiates i)]
-                   (vswap! initiates-vol conj info)
-                   (let [info ((nth initiate-fns i) input)]
+               (let [new-initiates (volatile! {})]
+                 (dotimes [i num-targets]
+                   (hook:initiate-target i)
+                   (if-let [info (get agent-initiates i)]
+                     (vswap! initiates-vol conj info)
+                     (let [info ((nth initiate-fns i) input)]
+                       (vswap! new-initiates assoc i info)
+                       (vswap! initiates-vol conj info)
+                       )))
+                 (when-not (empty? @new-initiates)
+                   (let [updates @new-initiates]
                      (store/pstate-transform!
                       [(keypath dataset-id :experiments id :results result-id :agent-initiates)
                        (nil->val (sorted-map))
-                       (keypath i)
-                       (termval info)]
+                       (term (fn [m] (merge m updates)))]
                       local-ds
-                      dataset-id)
-                     (vswap! initiates-vol conj info)
-                   )))
+                      dataset-id))))
                (dotimes [i num-targets]
                  (hook:result-target i)
                  (if (nil? (get agent-results i))

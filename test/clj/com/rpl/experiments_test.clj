@@ -1706,10 +1706,13 @@
            1)))
        (wait-experiment-finished! exp-client exp-invoke)
        (bind res (foreign-invoke-query results ds-id1 exp-id))
-       (is (= {:agent 6 :eval-c 6}
-              (->> @RUNS
-                   (group-by identity)
-                   (transform MAP-VALS count))))
+       (let [counts (->> @RUNS
+                         (group-by identity)
+                         (transform MAP-VALS count))]
+         ;; with batching of agent initiates, a failure during the batch can cause
+         ;; re-execution of the whole batch, leading to 7 agent runs instead of 6
+         (is (or (= counts {:agent 6 :eval-c 6})
+                 (= counts {:agent 7 :eval-c 6}))))
        (is
         (trace-matches?
          res
