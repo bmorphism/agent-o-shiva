@@ -123,6 +123,14 @@
   "Converts a ClojureScript data structure to a pretty-printed JSON string."
   (js/JSON.stringify (clj->js x) nil 2))
 
+(defn safe-parse-json
+  "Safely parses a JSON string. Returns nil if parsing fails."
+  [s]
+  (try
+    (js->clj (js/JSON.parse s))
+    (catch js/Error _
+      nil)))
+
 (defn pretty-format [item]
   "Format data structure with proper indentation and formatting using pprint.
   Strings are returned as-is to preserve their actual newlines and whitespace."

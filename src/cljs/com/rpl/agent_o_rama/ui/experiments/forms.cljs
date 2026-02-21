@@ -521,10 +521,12 @@
                         (let [missing-agents (filter #(nil? (get-in % [:target-spec :agent-name])) targets)
                               missing-nodes (filter #(and (= :node (get-in % [:target-spec :type]))
                                                           (str/blank? (get-in % [:target-spec :node])))
-                                                    targets)]
+                                                    targets)
+                              invalid-metadata (filter #(forms/valid-json (:metadata %)) targets)]
                           (cond
                             (seq missing-agents) "All targets must have an agent selected"
                             (seq missing-nodes) "All node targets must have a node selected"
+                            (seq invalid-metadata) "One or more targets have invalid JSON metadata"
                             :else nil)))]}
    :ui (fn [{:keys [form-id]}] ($ CreateExperimentForm {:form-id form-id}))
       ;; NEW: Modal props is now a function to allow dynamic titles
@@ -544,8 +546,7 @@
                                         (fn [targets]
                                           (mapv (fn [target]
                                                   (-> target
-                                                      ;; TODO this is questionable..
-                                                      (update :metadata #(if (str/blank? %) {} (-> % js/JSON.parse js->clj)))
+                                                      (update :metadata #(if (str/blank? %) {} (or (common/safe-parse-json %) {})))
                                                       (update :input->args (fn [args] (mapv :value args)))))
                                                 targets)))]
       (sente/request!
