@@ -537,6 +537,22 @@
 (defn hook:result-target [i])
 (defn hook:do-summary-eval [eval-name])
 
+(defn process-evaluators-parallel
+  [eval-info-map curr-evals eval-failures
+   initiate-fn ;; (fn [eval-name em] -> inv)
+   start-async-fn ;; (fn [eval-name inv] -> future)
+   process-result-fn ;; (fn [eval-name future] -> void)
+   ]
+  (let [futures (volatile! [])]
+    (doseq [[eval-name em] eval-info-map
+            :when (and (not (contains? curr-evals eval-name))
+                       (not (contains? eval-failures eval-name)))]
+      (let [inv (initiate-fn eval-name em)]
+        (vswap! futures conj [eval-name (start-async-fn eval-name inv)])))
+
+    (doseq [[eval-name fut] @futures]
+      (process-result-fn eval-name fut))))
+
 (defn define-evaluator-agent!
   [topology]
   (->
@@ -731,54 +747,52 @@
                    eval-initiates (volatile! curr-eval-initiates)
                    eval-counter (volatile! -1)]
                (when-not (selected-any? [MAP-VALS :result :failure? identity] agent-results)
-                 (doseq [[eval-name
-                          {:keys [builder-name builder-params] :as em}]
-                         eval-info-map
-
-                         :when (and (not (contains? curr-evals eval-name))
-                                    (not (contains? eval-failures eval-name)))]
-
-                   (hook:initiate-eval (vswap! eval-counter inc))
-                   (when-not (contains? @eval-initiates eval-name)
-                     (let [inv
-                           (initiate-eval eval-client
-                                          em
-                                          (experiment-type->kw (class spec))
-                                          input
-                                          reference-output
-                                          (select [MAP-VALS :result :val] agent-results)
-                                          eval-name
-                                          builder-name
-                                          builder-params
-                                          (to-eval-infos agent-initiates)
-                                          (aor-types/->valid-ExperimentSourceImpl dataset-id id))]
-                       (store/pstate-transform!
-                        [(keypath dataset-id :experiments id :results result-id)
-                         (keypath :eval-initiates eval-name)
-                         (termval inv)]
-                        local-ds
-                        dataset-id)
-                       (vswap! eval-initiates assoc eval-name inv)
-                     ))
-
-                   (let [res (.get ^CompletableFuture
-                                   (aor-types/subagent-next-step-async eval-client
-                                                                       (get @eval-initiates
-                                                                            eval-name)))]
-                     (evaluate!
-                      local-ds
-                      dataset-id
-                      eval-name
-                      (keypath dataset-id :experiments id :results result-id)
-                      :evals
-                      :eval-failures
-                      #(if (aor-types/AgentCompleteImpl? (:result res))
-                         (-> res
-                             :result
-                             :result)
-                         (throw
-                          (h/ex-info "Evaluator failed" {:eval-name eval-name} (:result res))))))
-                 ))))
+                 (process-evaluators-parallel
+                  eval-info-map
+                  curr-evals
+                  eval-failures
+                  (fn [eval-name {:keys [builder-name builder-params] :as em}]
+                    (hook:initiate-eval (vswap! eval-counter inc))
+                    (if-let [inv (get @eval-initiates eval-name)]
+                      inv
+                      (let [inv
+                            (initiate-eval eval-client
+                                           em
+                                           (experiment-type->kw (class spec))
+                                           input
+                                           reference-output
+                                           (select [MAP-VALS :result :val] agent-results)
+                                           eval-name
+                                           builder-name
+                                           builder-params
+                                           (to-eval-infos agent-initiates)
+                                           (aor-types/->valid-ExperimentSourceImpl dataset-id id))]
+                        (store/pstate-transform!
+                         [(keypath dataset-id :experiments id :results result-id)
+                          (keypath :eval-initiates eval-name)
+                          (termval inv)]
+                         local-ds
+                         dataset-id)
+                        (vswap! eval-initiates assoc eval-name inv)
+                        inv)))
+                  (fn [_ inv]
+                    (aor-types/subagent-next-step-async eval-client inv))
+                  (fn [eval-name fut]
+                    (let [res (.get ^CompletableFuture fut)]
+                      (evaluate!
+                       local-ds
+                       dataset-id
+                       eval-name
+                       (keypath dataset-id :experiments id :results result-id)
+                       :evals
+                       :eval-failures
+                       #(if (aor-types/AgentCompleteImpl? (:result res))
+                          (-> res
+                              :result
+                              :result)
+                          (throw
+                           (h/ex-info "Evaluator failed" {:eval-name eval-name} (:result res)))))))
+                  ))))
            (c/emit! agent-node "finish" result+example-ids)
          ))))
     (c/agg-node
