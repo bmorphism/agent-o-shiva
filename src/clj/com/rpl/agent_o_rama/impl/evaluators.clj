@@ -404,9 +404,10 @@ Be strict: minor wording differences are acceptable, but factual errors, omissio
                       :no-agent> :>> (:>)
                       :> *existing)
    (<<if (nil? *existing)
+     (get *target :agent-name :> *agent-name)
      (depot-partition-append!
       *human-analytics-depot
-      (aor-types/->valid-HumanAnalyticsEvent nil nil *scores *current-time-millis)
+      (aor-types/->valid-HumanAnalyticsEvent *agent-name nil nil *scores *current-time-millis)
       :append-ack))
    (:>)))
 
@@ -492,9 +493,11 @@ Be strict: minor wording differences are acceptable, but factual errors, omissio
                          ))
                         :> *existing)
      (filter> (some? *existing))
+     (get *target :agent-name :> *agent-name)
      (depot-partition-append!
       *human-analytics-depot
-      (aor-types/->valid-HumanAnalyticsEvent (get *existing :scores)
+      (aor-types/->valid-HumanAnalyticsEvent *agent-name
+                                             (get *existing :scores)
                                              (get *existing :modified-at)
                                              *scores
                                              *modified-at)
@@ -510,9 +513,11 @@ Be strict: minor wording differences are acceptable, but factual errors, omissio
                          NONE>)
                         :> *existing)
      (filter> (some? *existing))
+     (get *target :agent-name :> *agent-name)
      (depot-partition-append!
       *human-analytics-depot
-      (aor-types/->valid-HumanAnalyticsEvent (get *existing :scores)
+      (aor-types/->valid-HumanAnalyticsEvent *agent-name
+                                             (get *existing :scores)
                                              (get *existing :modified-at)
                                              nil
                                              nil)

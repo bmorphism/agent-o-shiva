@@ -909,23 +909,28 @@
        (setval [MAP-VALS empty?]
                NONE)))
 
-(defn add-number-stats-values
-  [number-stats values]
-  (reduce number-stats/add-value! number-stats values))
+(defn value->category-values
+  [v]
+  (let [info (cond
+               (string? v) {:type :categorical :values {v 1}}
+               (boolean? v) {:type :numeric :values [(if v 1 0)]}
+               (number? v) {:type :numeric :values [v]}
+               :else (throw (h/ex-info "Unexpected value" {:value v :type (class v)})))]
+    (metric-point->category-values info)))
 
 (defn category-map-updater
-  [category-values]
+  [category-values update-fn]
   (fn [m]
     (reduce-kv
      (fn [m cat values]
        (let [number-stats (or (get m cat) (mk-number-stats))]
-         (assoc m cat (add-number-stats-values number-stats values))))
+         (assoc m cat (reduce update-fn number-stats values))))
      m
      category-values)))
 
 (defn metadata-stats-updater
-  [metadata category-values]
-  (let [update-fn (category-map-updater category-values)]
+  [metadata category-values update-fn]
+  (let [updater (category-map-updater category-values update-fn)]
     (fn [m]
       (reduce-kv
        (fn [m metadata-key metadata-value]
@@ -933,19 +938,23 @@
                      ;; only keep first 5 metadata values seen to bound size
                      (selected? (view count) (pred< 5))
                      (keypath metadata-value)]
-                    update-fn
+                    updater
                     m))
        m
        metadata))))
 
-(defn stats-updater
-  [metadata category-values]
+(defn stats-modifier
+  [metadata category-values update-fn]
   (fn [stats]
     (multi-transform
      (multi-path
-      [:overall (term (category-map-updater category-values))]
-      [:by-meta (term (metadata-stats-updater metadata category-values))])
+      [:overall (term (category-map-updater category-values update-fn))]
+      [:by-meta (term (metadata-stats-updater metadata category-values update-fn))])
      stats)))
+
+(defn stats-updater
+  [metadata category-values]
+  (stats-modifier metadata category-values number-stats/add-value!))
 
 (defn invoke-metrics-fn
   [metrics-fn data-map]
@@ -1157,10 +1166,27 @@
 
 (deframaop handle-human-analytics
   [%mb]
-  (%mb :> {:keys [*old-scores *old-scores-millis *new-scores *new-scores-millis]})
-  ;; TODO:
-  ;;    - subtract old-scores from that bucket
-  ;;    - add new-scores to that bucket
+  (%mb :> {:keys [*agent-name *old-scores *old-scores-millis *new-scores *new-scores-millis]})
+  (po/agent-telemetry-task-global *agent-name :> $$telemetry)
+  (ops/explode po/GRANULARITIES :> *granularity)
+
+  (<<if (some? *old-scores)
+    (to-bucket *granularity *old-scores-millis :> *bucket)
+    (ops/explode-map *old-scores :> *metric-id *val)
+    (value->category-values *val :> *category-values)
+    (local-transform>
+     [(keypath *granularity *metric-id *bucket)
+      (term (stats-modifier nil *category-values number-stats/remove-value!))]
+     $$telemetry))
+
+  (<<if (some? *new-scores)
+    (to-bucket *granularity *new-scores-millis :> *bucket)
+    (ops/explode-map *new-scores :> *metric-id *val)
+    (value->category-values *val :> *category-values)
+    (local-transform>
+     [(keypath *granularity *metric-id *bucket)
+      (term (stats-modifier nil *category-values number-stats/add-value!))]
+     $$telemetry))
 )
 
 (defn add-rule!
