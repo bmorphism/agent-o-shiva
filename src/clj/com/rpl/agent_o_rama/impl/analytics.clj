@@ -947,6 +947,55 @@
       [:by-meta (term (metadata-stats-updater metadata category-values))])
      stats)))
 
+(defn human-score->metric-point
+  [v]
+  (cond
+    (string? v) {:type :categorical :values {v 1}}
+    (boolean? v) {:type :numeric :values [(if v 1 0)]}
+    (number? v) {:type :numeric :values [v]}
+    :else (throw (h/ex-info "Unexpected human feedback value" {:value v :type (class v)}))))
+
+(defn remove-number-stats-values
+  [number-stats values]
+  (reduce
+   (fn [stats val]
+     (number-stats/add-value! stats val -1))
+   number-stats
+   values))
+
+(defn category-map-remover
+  [category-values]
+  (fn [m]
+    (reduce-kv
+     (fn [m cat values]
+       (if-let [number-stats (get m cat)]
+         (assoc m cat (remove-number-stats-values number-stats values))
+         m))
+     m
+     category-values)))
+
+(defn metadata-stats-remover
+  [metadata category-values]
+  (let [remove-fn (category-map-remover category-values)]
+    (fn [m]
+      (reduce-kv
+       (fn [m metadata-key metadata-value]
+         (transform [(keypath metadata-key)
+                     (keypath metadata-value)]
+                    remove-fn
+                    m))
+       m
+       metadata))))
+
+(defn stats-remover
+  [metadata category-values]
+  (fn [stats]
+    (multi-transform
+     (multi-path
+      [:overall (term (category-map-remover category-values))]
+      [:by-meta (term (metadata-stats-remover metadata category-values))])
+     stats)))
+
 (defn invoke-metrics-fn
   [metrics-fn data-map]
   (try
@@ -957,6 +1006,13 @@
       (tl/error ::invoke-metrics-fn t "Metrics function invoke error")
       {}
     )))
+
+(deframaop prepare-metrics-metadata
+  [*metadata *success?]
+  (assoc *metadata
+   "aor/status"
+   (ifexpr *success? "run-success" "run-failure")
+   :> *enriched-metadata))
 
 (deframaop compute-metrics!
   [*agent->rule->info]
@@ -990,17 +1046,11 @@
    :> *m *end-scan-offset)
   (local-transform> [(keypath *query-id) (termval *end-scan-offset)]
                     $$metric-cursors)
-  ;; TODO: factor from here to share with human analytics
-  ;;    - where to get metadata from?
-  ;;      - should be part of analytics event?
-  ;;    - also needs to know aor/status
   (ops/explode-map *m :> *k {:keys [*start-time-millis *metadata] :as *data-map})
   (filter> (some? *start-time-millis)) ; defensive
   (filter> (not (experiment-source? *data-map)))
-  (assoc *metadata
-   "aor/status"
-   (ifexpr (metrics/run-success? *data-map) "run-success" "run-failure")
-   :> *metadata)
+  (metrics/run-success? *data-map :> *success?)
+  (prepare-metrics-metadata *metadata *success? :> *metadata)
   (ops/explode *metrics :> {:keys [*metrics-fn]})
   (invoke-metrics-fn *metrics-fn *data-map :> *metrics-map)
   (ops/explode-map *metrics-map :> *metric-id *metric-points)
@@ -1157,10 +1207,34 @@
 
 (deframaop handle-human-analytics
   [%mb]
-  (%mb :> {:keys [*old-scores *old-scores-millis *new-scores *new-scores-millis]})
-  ;; TODO:
-  ;;    - subtract old-scores from that bucket
-  ;;    - add new-scores to that bucket
+  (%mb :> {:keys [*agent-name *start-time-millis *metadata *success? *old-scores *new-scores]})
+  (prepare-metrics-metadata *metadata *success? :> *metadata)
+  (ops/explode po/GRANULARITIES :> *granularity)
+  (to-bucket *granularity *start-time-millis :> *bucket)
+  (|hash [*agent-name *granularity])
+  (po/agent-telemetry-task-global *agent-name :> $$telemetry)
+
+  (<<if (some? *old-scores)
+    (ops/explode-map *old-scores :> *metric-name *val)
+    (identity [:human *metric-name] :> *metric-id)
+    (human-score->metric-point *val :> *metric-point)
+    (metric-point->category-values *metric-point :> *category-values)
+    (filter> (not (empty? *category-values)))
+    (local-transform>
+     [(keypath *granularity *metric-id *bucket)
+      (term (stats-remover *metadata *category-values))]
+     $$telemetry))
+
+  (<<if (some? *new-scores)
+    (ops/explode-map *new-scores :> *metric-name *val)
+    (identity [:human *metric-name] :> *metric-id)
+    (human-score->metric-point *val :> *metric-point)
+    (metric-point->category-values *metric-point :> *category-values)
+    (filter> (not (empty? *category-values)))
+    (local-transform>
+     [(keypath *granularity *metric-id *bucket)
+      (term (stats-updater *metadata *category-values))]
+     $$telemetry))
 )
 
 (defn add-rule!

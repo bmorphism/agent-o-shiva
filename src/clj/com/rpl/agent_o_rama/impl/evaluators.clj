@@ -360,6 +360,12 @@ Be strict: minor wording differences are acceptable, but factual errors, omissio
          :id
          (pred= feedback-id))))
 
+(defn agent-success?
+  [result]
+  (if (map? result)
+    (not (:failure? result))
+    true))
+
 (deframaop update-feedback!>
   [{:keys [*agent-name *agent-invoke *node-invoke]} *feedback-id *path]
   (<<if (not (contains? (po/agent-names-set) *agent-name))
@@ -369,10 +375,12 @@ Be strict: minor wording differences are acceptable, but factual errors, omissio
       (po/agent-root-task-global-name *agent-name :> *pstate-name)
       (get *agent-invoke :task-id :> *task-id)
       (get *agent-invoke :agent-invoke-id :> *root-id)
+      (identity true :> *agent-run?)
      (else>)
       (po/agent-node-task-global-name *agent-name :> *pstate-name)
       (get *node-invoke :task-id :> *task-id)
-      (get *node-invoke :node-invoke-id :> *root-id))
+      (get *node-invoke :node-invoke-id :> *root-id)
+      (identity false :> *agent-run?))
     (|direct *task-id)
     (this-module-pobject-task-global *pstate-name :> $$p)
     (local-select> [(keypath *root-id)
@@ -382,9 +390,20 @@ Be strict: minor wording differences are acceptable, but factual errors, omissio
                     (view first)]
                    $$p
                    :> *existing)
+    (local-select> [(keypath *root-id) (submap [:metadata :start-time-millis :result :finish-time-millis])] $$p :> *info)
+    (get *info :metadata :> *metadata)
+    (get *info :start-time-millis :> *start-time-millis)
+    (get *info :result :> *result)
+    (get *info :finish-time-millis :> *finish-time-millis)
+
+    (<<if *agent-run?
+      (agent-success? *result :> *success?)
+     (else>)
+      (some? *finish-time-millis :> *success?))
+
     (path> (must *root-id) *path :> *update-path)
     (local-transform> *update-path $$p)
-    (:> *existing)))
+    (:> *existing *metadata *start-time-millis *success?)))
 
 (deframaop add-human-feedback!>
   [{:keys [*target *feedback-id *feedback]}]
@@ -402,11 +421,15 @@ Be strict: minor wording differences are acceptable, but factual errors, omissio
                         *current-time-millis
                         (aor-types/->valid-HumanSourceImpl *human-name *feedback-id)))
                       :no-agent> :>> (:>)
-                      :> *existing)
+                      :> *existing *metadata *start-time-millis *success?)
    (<<if (nil? *existing)
      (depot-partition-append!
       *human-analytics-depot
-      (aor-types/->valid-HumanAnalyticsEvent nil nil *scores *current-time-millis)
+      (aor-types/->valid-HumanAnalyticsEvent nil nil *scores *current-time-millis
+                                             (get *target :agent-name)
+                                             *start-time-millis
+                                             *metadata
+                                             *success?)
       :append-ack))
    (:>)))
 
@@ -490,14 +513,18 @@ Be strict: minor wording differences are acceptable, but factual errors, omissio
                           [:source :name (termval *human-name)]
                           [:source :id (termval *new-feedback-id)]
                          ))
-                        :> *existing)
+                        :> *existing *metadata *start-time-millis *success?)
      (filter> (some? *existing))
      (depot-partition-append!
       *human-analytics-depot
       (aor-types/->valid-HumanAnalyticsEvent (get *existing :scores)
                                              (get *existing :modified-at)
                                              *scores
-                                             *modified-at)
+                                             *modified-at
+                                             (get *target :agent-name)
+                                             *start-time-millis
+                                             *metadata
+                                             *success?)
       :append-ack)
 
     (case> DeleteHumanFeedback :> {:keys [*target *feedback-id]})
@@ -508,14 +535,18 @@ Be strict: minor wording differences are acceptable, but factual errors, omissio
                          :results
                          (matching-human-feedback *feedback-id)
                          NONE>)
-                        :> *existing)
+                        :> *existing *metadata *start-time-millis *success?)
      (filter> (some? *existing))
      (depot-partition-append!
       *human-analytics-depot
       (aor-types/->valid-HumanAnalyticsEvent (get *existing :scores)
                                              (get *existing :modified-at)
                                              nil
-                                             nil)
+                                             nil
+                                             (get *target :agent-name)
+                                             *start-time-millis
+                                             *metadata
+                                             *success?)
       :append-ack)
    )))
 

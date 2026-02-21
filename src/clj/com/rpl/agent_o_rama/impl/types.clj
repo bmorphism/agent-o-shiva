@@ -598,7 +598,11 @@
   [old-scores :- (s/maybe {String (s/maybe Object)})
    old-scores-millis :- (s/maybe Long)
    new-scores :- (s/maybe {String (s/maybe Object)})
-   new-scores-millis :- (s/maybe Long)])
+   new-scores-millis :- (s/maybe Long)
+   agent-name :- String
+   start-time-millis :- Long
+   metadata :- METADATA-SCHEMA
+   success? :- Boolean])
 
 ;; Experiments
 
