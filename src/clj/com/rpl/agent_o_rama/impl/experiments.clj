@@ -848,34 +848,36 @@
                      (termval stats)]
                     local-ds
                     dataset-id)))
-               (doseq [[eval-name
-                        {:keys [input-json-path reference-output-json-path output-json-path]
-                         :as   eval-map}]
-                       eval-info-map
-
-                       :when (and (not (contains? curr-evals eval-name))
-                                  (not (contains? curr-failures eval-name)))
-                       :let [eval-fn      (eval-info->evaluator agent-node eval-map)
-                             example-runs
-                             (mapv
-                              (fn [{:keys [input reference-output output]}]
-                                (aor-types/->ExampleRunImpl (maybe-get-json-path input-json-path
-                                                                                 input)
-                                                            (maybe-get-json-path
-                                                             reference-output-json-path
-                                                             reference-output)
-                                                            (maybe-get-json-path output-json-path
-                                                                                 output)))
-                              example-info)]]
-                 (hook:do-summary-eval eval-name)
-                 (evaluate! local-ds
-                            dataset-id
-                            eval-name
-                            (keypath dataset-id :experiments id)
-                            :summary-evals
-                            :summary-eval-failures
-                            #(eval-fn agent-node example-runs))
-               )))
+               (doall
+                (pmap
+                 (fn [[eval-name
+                       {:keys [input-json-path reference-output-json-path output-json-path]
+                        :as   eval-map}]]
+                   (let [eval-fn      (eval-info->evaluator agent-node eval-map)
+                         example-runs
+                         (mapv
+                          (fn [{:keys [input reference-output output]}]
+                            (aor-types/->ExampleRunImpl (maybe-get-json-path input-json-path
+                                                                             input)
+                                                        (maybe-get-json-path
+                                                         reference-output-json-path
+                                                         reference-output)
+                                                        (maybe-get-json-path output-json-path
+                                                                             output)))
+                          example-info)]
+                     (hook:do-summary-eval eval-name)
+                     (evaluate! local-ds
+                                dataset-id
+                                eval-name
+                                (keypath dataset-id :experiments id)
+                                :summary-evals
+                                :summary-eval-failures
+                                #(eval-fn agent-node example-runs))))
+                 (filter
+                  (fn [[eval-name _]]
+                    (and (not (contains? curr-evals eval-name))
+                         (not (contains? curr-failures eval-name))))
+                  eval-info-map)))))
            (store/pstate-transform!
             [(keypath dataset-id :experiments id :finish-time-millis)
              (termval (h/current-time-millis))]
