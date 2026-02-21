@@ -84,3 +84,18 @@
     (testing "toggles forking mode from true to false"
       (state/dispatch [:ui/toggle-forking-mode])
       (is (false? (s/select-one [:ui :forking-mode?] (state/get-db)))))))
+
+(deftest test-form-clear-behavior
+  (testing "verify :form/clear event removes the form using s/NONE"
+    (state/reset-db!)
+    (let [form-id "test-form"
+          form-data {:some "data"}]
+      ;; Setup: add a form
+      (state/dispatch [:db/set-value [:forms form-id] form-data])
+      (is (= form-data (get-in (state/get-db) [:forms form-id])))
+
+      ;; Action: trigger the event we changed
+      (state/dispatch [:form/clear form-id])
+
+      ;; Assertion
+      (is (nil? (get-in (state/get-db) [:forms form-id])) "Form should be removed"))))

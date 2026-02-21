@@ -413,8 +413,7 @@
 
 (state/reg-event :form/clear
                  (fn [db form-id]
-                   ;; TODO use s/NONE not dissoc
-                   [:forms (s/terminal #(dissoc % form-id))]))
+                   [:forms form-id (s/terminal-val s/NONE)]))
 
 ;; =============================================================================
 ;; NEW MODAL AND FORM INTEGRATION EVENTS
