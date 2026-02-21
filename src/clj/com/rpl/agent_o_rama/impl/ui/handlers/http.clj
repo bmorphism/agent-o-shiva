@@ -60,9 +60,9 @@
        output
        (fn [example-id ex]
          (vswap! failures* conj {:example-id example-id :error (ex-message ex)})))
-      ;; If there were failures, we could log them or handle them differently
-      ;; For now, we'll include successful examples in the response
-      ;; TODO throw failures.
+      (when (seq @failures*)
+        (throw (ex-info (str "Export failed with " (count @failures*) " errors")
+                        {:failures @failures*})))
       (let [jsonl-str (.toString output)]
         (-> (resp/response jsonl-str)
             (resp/content-type "application/jsonl; charset=utf-8")
