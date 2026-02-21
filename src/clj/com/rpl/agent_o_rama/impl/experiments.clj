@@ -326,6 +326,23 @@
       (aor-types/->AgentResult {:message "Failure on example" :throwable t} true)
     )))
 
+(defn agent-result-obj-async
+  ^CompletableFuture [client agent-invoke]
+  (try
+    (-> (c/agent-result-async client agent-invoke)
+        (.thenApply
+         (reify java.util.function.Function
+           (apply [_ result]
+             (if (aor-types/AgentResult? result)
+               result
+               (aor-types/->AgentResult result false)))))
+        (.exceptionally
+         (reify java.util.function.Function
+           (apply [_ t]
+             (aor-types/->AgentResult {:message "Failure on example" :throwable t} true)))))
+    (catch Throwable t
+      (CompletableFuture/completedFuture (aor-types/->AgentResult {:message "Failure on example" :throwable t} true)))))
+
 (defn validate-results!
   [o]
   (when-not (and (instance? java.util.Map o)
@@ -662,39 +679,49 @@
                       dataset-id)
                      (vswap! initiates-vol conj info)
                    )))
-               (dotimes [i num-targets]
-                 (hook:result-target i)
-                 (if (nil? (get agent-results i))
-                   (let [client      (nth clients i)
-
-                         {:keys [task-id agent-invoke-id] :as agent-invoke}
-                         (:agent-invoke (nth @initiates-vol i))
-
-                         result      (agent-result-obj client agent-invoke)
-                         root        (:root-pstate (aor-types/underlying-objects client))
-                         ;; transferring timings allows it to persist even if underlying trace gets
-                         ;; GC'd
-                         {:keys [start-time-millis finish-time-millis stats]}
-                         (foreign-select-one
-                          [(keypath agent-invoke-id)
-                           (submap [:start-time-millis :finish-time-millis :stats])]
-                          root
-                          {:pkey task-id})
-                         basic-stats (stats/aggregated-basic-stats stats)]
-                     (store/pstate-transform!
-                      [(keypath dataset-id :experiments id :results result-id :agent-results)
-                       (nil->val (sorted-map))
-                       (keypath i)
-                       (termval {:result             result
-                                 :start-time-millis  start-time-millis
-                                 :finish-time-millis finish-time-millis
-                                 :input-token-count  (:input-token-count basic-stats)
-                                 :output-token-count (:output-token-count basic-stats)
-                                 :total-token-count  (:total-token-count basic-stats)
-                                })]
-                      local-ds
-                      dataset-id)
-                   )))
+               (let [futures
+                     (vec
+                      (keep
+                       (fn [i]
+                         (hook:result-target i)
+                         (when (nil? (get agent-results i))
+                           (let [client      (nth clients i)
+                                 {:keys [task-id agent-invoke-id] :as agent-invoke}
+                                 (:agent-invoke (nth @initiates-vol i))]
+                             (-> (agent-result-obj-async client agent-invoke)
+                                 (.thenApply
+                                  (reify java.util.function.Function
+                                    (apply [_ result]
+                                      (let [root        (:root-pstate (aor-types/underlying-objects client))
+                                            ;; transferring timings allows it to persist even if underlying trace gets
+                                            ;; GC'd
+                                            {:keys [start-time-millis finish-time-millis stats]}
+                                            (foreign-select-one
+                                             [(keypath agent-invoke-id)
+                                              (submap [:start-time-millis :finish-time-millis :stats])]
+                                             root
+                                             {:pkey task-id})
+                                            basic-stats (stats/aggregated-basic-stats stats)]
+                                        {:i i
+                                         :val
+                                         {:result             result
+                                          :start-time-millis  start-time-millis
+                                          :finish-time-millis finish-time-millis
+                                          :input-token-count  (:input-token-count basic-stats)
+                                          :output-token-count (:output-token-count basic-stats)
+                                          :total-token-count  (:total-token-count basic-stats)}})
+                                      ))))
+                             )))
+                       (range num-targets)))
+                     results (mapv (fn [^CompletableFuture f] (.get f)) futures)]
+                 (doseq [{:keys [i val]} results]
+                   (store/pstate-transform!
+                    [(keypath dataset-id :experiments id :results result-id :agent-results)
+                     (nil->val (sorted-map))
+                     (keypath i)
+                     (termval val)]
+                    local-ds
+                    dataset-id)))
              ))
            (c/emit! agent-node "evaluate" experiment remote-info result+example-ids)
          ))))
